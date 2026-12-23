@@ -209,6 +209,16 @@ body.ac-re-lock{overflow:hidden}
 #pt td.num,#pt th.num{text-align:right;white-space:nowrap}
 #pt tr.go{cursor:pointer}#pt tr.go:hover{background:#fdf1f1}
 #pt .tot button.pr{background:#c00000;border-color:#c00000;color:#fff;margin-right:8px;padding:9px 16px}
+.ac-title{margin:0!important;padding:0 0 8px!important;font-size:16px!important}.ac-title .lg{width:22px!important;height:22px!important}
+#pt .bar .who{font-size:13px;margin-right:6px}#pt .bar button:disabled{opacity:.4;cursor:default}
+#pt .bar button.undo:not(:disabled){border-color:#c00000;color:#c00000;font-weight:600}
+.ac{grid-template-areas:"t t" "i i" "x x" "l p"!important;grid-template-rows:auto!important}
+#pt-set{grid-area:x;border:1px solid #e6e6e6;border-radius:10px;background:#fafafa}
+#pt-set>.h{display:flex;gap:10px;align-items:center;flex-wrap:wrap;width:100%;border:0;background:none;padding:10px 14px;cursor:pointer;font:inherit;font-size:13px;text-align:left}
+#pt-set>.h b{font-size:14px}#pt-set>.h span{color:#666}#pt-set>.h i{margin-left:auto;font-style:normal;color:#c00000;font-weight:600}
+#pt-set>.body{display:none;padding:0 10px 10px}#pt-set.open>.body{display:block}#pt-set>.body>div{margin-bottom:8px}
+.ac-in button.pt-doc{border:1px solid #c00000;background:#fff;color:#c00000;border-radius:6px;padding:8px 14px;font-weight:600;cursor:pointer}
+#pt-toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#222;color:#fff;padding:10px 16px;border-radius:8px;font:13px Arial;z-index:20000;display:none;max-width:90vw}
 body.pt-total .ac{position:absolute!important;left:-99999px;top:0;width:1200px}
 </style></head><body>
   <main><div id="pt"></div><div class="ac">
@@ -1435,10 +1445,28 @@ const box=$('pt');
 let total=false,renaming=false,ready=false,savedAt='',exporting=false;
 const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const clone=o=>JSON.parse(JSON.stringify(o));
+let undo={},redo={},last={},changed={},loading=false;
+const uid=()=>Math.random().toString(36).slice(2,9);
+const FIELDS={L_in:'длина',W_in:'ширина',railW:'ширина рейки',railH:'высота рейки',gap:'шаг',color:'цвет',caps:'заглушки',angle:'уголок',hangers:'подвесы',hangerHeight:'высота подвеса',stringerPaint:'окраска стрингера',rotationDeg:'поворот',rotate90:'поворот на 90°',polygon:'контур',shape:'контур',mergedCutsSet:'раскрой',roundSet:'округление'};
+const norm=v=>v==null||(typeof v==='object'&&!Object.keys(v).length)?'null':JSON.stringify(v);
+const diff=(a,b)=>Object.keys(FIELDS).filter(k=>norm(a[k])!==norm(b[k]));
+function describe(a,b){const d=diff(a,b);if(!d.length)return '';const k=d[0];const v=x=>typeof x==='boolean'?(x?'да':'нет'):String(x).replace('ral','RAL ');
+  return FIELDS[k]+(['polygon','shape','mergedCutsSet','roundSet'].includes(k)?'':' '+v(a[k])+' → '+v(b[k]));}
 function persist(){try{localStorage.setItem(KEY,JSON.stringify({rooms:project,active:activeRoomIndex}));savedAt=new Date().toLocaleTimeString('ru-RU');}catch(e){savedAt='';}}
 function nextName(){let n=project.length+1;while(project.some(r=>r.name==='Помещение '+n))n++;return 'Помещение '+n;}
-function keep(){ if(!ready||exporting||activeRoomIndex===null||!project[activeRoomIndex]||!currentLayout)return;
-  const snap=snapshotRoom();snap.name=project[activeRoomIndex].name;project[activeRoomIndex]=snap;persist();draw(); }
+function keep(){ if(!ready||loading||exporting||activeRoomIndex===null||!project[activeRoomIndex]||!currentLayout)return;
+  const old=project[activeRoomIndex],snap=snapshotRoom();snap.name=old.name;snap.id=old.id;
+  const d=diff(old,snap);
+  if(d.length){const id=old.id,key=d.join(),now=Date.now(),l=last[id];
+    if(!l||l.key!==key||now-l.t>1500)(undo[id]=undo[id]||[]).push(clone(old));
+    if(undo[id].length>50)undo[id].shift();
+    last[id]={key,t:now};redo[id]=[];changed[id]=true;}
+  project[activeRoomIndex]=snap;persist();draw(); }
+function load(i){loading=true;try{activateRoom(i);}finally{loading=false;}}
+function step(from,to){const r=project[activeRoomIndex],id=r.id;const prev=(from[id]||[]).pop();if(!prev)return;
+  (to[id]=to[id]||[]).push(clone(r));prev.name=r.name;prev.id=id;project[activeRoomIndex]=prev;delete last[id];
+  if(!(undo[id]||[]).length)delete changed[id];else changed[id]=true;
+  load(activeRoomIndex);persist();draw();}
 const baseCalculate=calculate;
 calculate=function(){const r=baseCalculate.apply(this,arguments);keep();return r;};
 const basePages=appendRoomPages;
@@ -1446,23 +1474,25 @@ appendRoomPages=async function(doc,view){exporting=true;try{await basePages(doc,
 function area(r){const row=(r.specRows||[]).find(x=>x.kind==='area');return row?Number(row.num)||0:0;}
 function draw(){
   if(renaming)return;
-  let h='<div class="warn">Прототип: пробуем удобство вкладок. В журнал, КП и счёт отсюда ничего не отправляется.</div><div class="tabs">';
-  h+=project.map((r,i)=>'<button type="button" class="tab'+(!total&&i===activeRoomIndex?' on':'')+'" data-i="'+i+'"><b>'+esc(r.name)+(r.polygon?' ✏️':'')+'</b><small>'+r.L_in+' × '+r.W_in+' мм</small></button>').join('');
+  let h='<div class="warn">Прототип 2: вкладки, отмена, настройки в отдельном блоке. В журнал, КП и счёт отсюда ничего не отправляется.</div><div class="tabs">';
+  h+=project.map((r,i)=>'<button type="button" class="tab'+(!total&&i===activeRoomIndex?' on':'')+(changed[r.id]?' ch':'')+'" data-i="'+i+'"><b>'+esc(r.name)+(r.polygon?' ✏️':'')+'</b><small>'+r.L_in+' × '+r.W_in+' мм</small></button>').join('');
   h+='<button type="button" class="tab plus" data-act="add" title="Новое помещение">+</button><button type="button" class="tab sum'+(total?' on':'')+'" data-act="total">Итог ('+project.length+')</button></div>';
   if(!total){
-    h+='<div class="bar"><button type="button" data-act="rename">✎ Переименовать</button><button type="button" data-act="copy">⧉ Копировать</button><button type="button" data-act="del">✕ Удалить</button><span class="ok">'+(savedAt?'✓ Сохранено само в '+savedAt:'')+'</span></div>';
+    const cur=project[activeRoomIndex]||{},u=(undo[cur.id]||[]),rd=(redo[cur.id]||[]);
+    h+='<div class="bar"><span class="who">Сейчас меняете: <b>'+esc(cur.name||'')+'</b></span><button type="button" class="undo" data-act="undo"'+(u.length?'':' disabled')+'>↶ Отменить'+(u.length?': '+esc(describe(u[u.length-1],cur)):'')+'</button><button type="button" data-act="redo"'+(rd.length?'':' disabled')+'>↷ Вернуть</button><button type="button" data-act="rename">✎ Переименовать</button><button type="button" data-act="copy">⧉ Копировать</button><button type="button" data-act="del">✕ Удалить</button><span class="ok">'+(savedAt?'✓ Сохранено само в '+savedAt:'')+'</span></div>';
   }else{
     h+='<div class="tot"><table><tr><th>Помещение</th><th>Размер, мм</th><th class="num">Площадь, м²</th></tr>'+project.map((r,i)=>'<tr class="go" data-i="'+i+'"><td>'+esc(r.name)+'</td><td>'+r.L_in+' × '+r.W_in+'</td><td class="num">'+area(r).toFixed(2)+'</td></tr>').join('')+'</table><table><tr><th>Материал на весь проект</th><th class="num">Количество</th></tr>'+
       computeTotals().map(x=>'<tr><td>'+esc(x.label)+'</td><td class="num">'+(x.kind==='area'?esc(x.value):x.num+' '+esc(x.unit||'шт.'))+'</td></tr>').join('')+
       '</table><button type="button" class="pr" data-act="pdf2d">📄 PDF всего проекта (2D)</button><button type="button" class="pr" data-act="pdf3d">📄 PDF всего проекта (3D)</button><button type="button" data-act="wipe">Начать заново</button></div>';
   }
   box.innerHTML=h;
+  summary();
 }
-function open(i){total=false;document.body.classList.remove('pt-total');activateRoom(i);persist();draw();}
+function open(i){total=false;document.body.classList.remove('pt-total');load(i);persist();draw();}
 function add(){
   total=false;document.body.classList.remove('pt-total');
-  activeRoomIndex=null;resetForNewRoom();
-  const snap=snapshotRoom();snap.name=nextName();project.push(snap);activeRoomIndex=project.length-1;persist();draw();
+  activeRoomIndex=null;loading=true;resetForNewRoom();loading=false;
+  const snap=snapshotRoom();snap.name=nextName();snap.id=uid();project.push(snap);activeRoomIndex=project.length-1;persist();draw();
   lengthInput.focus();lengthInput.select();
 }
 function rename(){
@@ -1480,16 +1510,91 @@ box.addEventListener('click',e=>{
   if(!a){open(Number(t.dataset.i));return;}
   if(a==='add')add();
   else if(a==='total'){keep();total=true;document.body.classList.add('pt-total');draw();}
+  else if(a==='undo')step(undo,redo);
+  else if(a==='redo')step(redo,undo);
   else if(a==='rename')rename();
-  else if(a==='copy'){const c=clone(project[activeRoomIndex]);c.name=(c.name+' копия').slice(0,30);project.splice(activeRoomIndex+1,0,c);open(activeRoomIndex+1);}
+  else if(a==='copy'){const c=clone(project[activeRoomIndex]);c.id=uid();c.name=(c.name+' копия').slice(0,30);project.splice(activeRoomIndex+1,0,c);open(activeRoomIndex+1);}
   else if(a==='del'){if(!confirm('Удалить «'+project[activeRoomIndex].name+'»?'))return;const i=activeRoomIndex;project.splice(i,1);activeRoomIndex=null;if(project.length)open(Math.min(i,project.length-1));else add();}
   else if(a==='pdf2d'||a==='pdf3d'){specMode='total';if(a==='pdf2d')save2dBtn.click();else save3dBtn.click();}
   else if(a==='wipe'){if(!confirm('Удалить все помещения прототипа?'))return;project=[];add();}
 });
+/* настройки — в сворачиваемый блок, КП и счёт — к размерам */
+const set=document.createElement('div');set.id='pt-set';
+set.innerHTML='<button type="button" class="h"></button><div class="body"></div>';
+const inRow=document.querySelector('.ac-in');inRow.after(set);
+['.ac-sliders-row','.ac-colors-row','.ac-options-row'].forEach(q=>set.lastChild.appendChild(document.querySelector('.ac '+q)));
+let setOpen=false;
+function summary(){if(!currentLayout)return;const l=currentLayout,o=[l.caps&&'заглушки',l.angle&&'уголок',l.hangers&&'подвесы',l.stringerPaint&&'стрингер окрашен'].filter(Boolean);
+  set.firstChild.innerHTML='<b>⚙ Настройки</b><span>Рейка '+l.railW+'×'+l.railH+' · шаг '+l.gap+' мм · '+esc(l.colorLabel)+' · '+(o.join(', ')||'без опций')+'</span><i>'+(setOpen?'Скрыть ▴':'Изменить ▾')+'</i>';}
+set.firstChild.addEventListener('click',()=>{setOpen=!setOpen;set.classList.toggle('open',setOpen);summary();});
+const toast=document.createElement('div');toast.id='pt-toast';document.body.appendChild(toast);let tt;
+function say(t){toast.textContent=t;toast.style.display='block';clearTimeout(tt);tt=setTimeout(()=>toast.style.display='none',3500);}
+[['📋 КП','КП'],['🧾 Счёт','счёт']].forEach(([label,n])=>{const b=document.createElement('button');b.type='button';b.className='pt-doc';b.textContent=label;b.onclick=()=>say('В прототипе это только кнопка: '+n+' не создаётся и не отправляется.');inRow.appendChild(b);});
+
+/* красивый 2D PDF: страница рисуется браузером, поэтому русские названия читаются */
+const CO={phones:'+375 (44) 752-70-73   +375 (29) 555-45-92',site:'cubica.by',mail:'7527073@armstrong.by',addr:'аг. Колодищи, ул. Минская, 5, офис 508'};
+const W=1654,H=2339,MX=90,RED='#c00000',F='Arial, Helvetica, sans-serif';
+const img=src=>new Promise((ok,no)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=no;i.src=src;});
+function page(){const c=document.createElement('canvas');c.width=W;c.height=H;const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,W,H);return[c,g];}
+function txt(g,s,x,y,size,color,bold,align,max){g.font=(bold?'bold ':'')+size+'px '+F;g.fillStyle=color||'#1a1a2e';g.textAlign=align||'left';g.fillText(s,x,y,max);}
+async function frame(g,title,sub){
+  g.drawImage(await img(await svgStringToPngDataURL(LOGO_SVG,440,440,false)),MX-18,48,150,150);
+  txt(g,'CUBICA',MX+140,128,68,'#111',true);txt(g,'потолочные и фасадные системы',MX+142,166,25,'#777');
+  txt(g,CO.phones,W-MX,90,30,'#111',true,'right');txt(g,CO.site,W-MX,138,34,RED,true,'right');txt(g,CO.mail,W-MX,178,25,'#555',false,'right');
+  g.fillStyle=RED;g.fillRect(MX,215,W-2*MX,6);
+  txt(g,title,MX,300,46,'#111',true,'left',1100);txt(g,sub,MX,344,27,'#666',false,'left',W-2*MX);
+  txt(g,new Date().toLocaleDateString('ru-RU'),W-MX,300,27,'#666',false,'right');
+  g.fillStyle='#1a1a2e';g.fillRect(0,H-120,W,120);
+  txt(g,CO.site+'    '+CO.phones,W/2,H-70,30,'#fff',true,'center');txt(g,CO.addr+'    Расчёт предварительный, размеры проверьте на объекте.',W/2,H-30,22,'#c9c9d6',false,'center');
+}
+function table(g,head,rows,y){
+  g.fillStyle='#f3f3f5';g.fillRect(MX,y,W-2*MX,54);txt(g,head[0],MX+18,y+37,27,'#111',true);txt(g,head[1],W-MX-18,y+37,27,'#111',true,'right');y+=54;
+  for(const r of rows){txt(g,r[0],MX+18,y+34,26,'#333',false,'left',1100);txt(g,r[1],W-MX-18,y+34,26,'#111',true,'right');g.fillStyle='#e8e8ec';g.fillRect(MX,y+50,W-2*MX,2);y+=52;}
+  return y;
+}
+const specList=rows=>rows.map(x=>[x.label,x.kind==='area'?String(x.value):x.num+' '+(x.unit||'шт.')]);
+const put=(doc,c,first)=>{if(!first)doc.addPage();doc.addImage(c.toDataURL('image/jpeg',0.92),'JPEG',0,0,210,297);};
+async function roomPage(doc,first){
+  const l=currentLayout,[c,g]=page(),name=(project[activeRoomIndex]||{}).name||'Помещение';
+  await frame(g,name,'Раскладка кубической рейки · '+l.L_in+' × '+l.W_in+' мм · рейка '+l.railW+'×'+l.railH+' · шаг '+l.gap+' мм · '+l.colorLabel);
+  const svg=document.querySelector('#ac-layout svg').cloneNode(true);
+  const s=Math.min(520/l.L_in,320/l.W_in),dw=l.L_in*s,dh=l.W_in*s,vx=(640-dw)/2-45,vy=(440-dh)/2-45,vw=dw+75,vh=dh+75;
+  if((l.railW+l.gap)*s<10){svg.querySelectorAll('g[clip-path] g').forEach(e=>e.remove());svg.querySelectorAll('g[clip-path] circle').forEach(e=>{e.setAttribute('r','1.3');e.setAttribute('stroke-width','0.4');});}
+  const k=Math.min(1474/vw,900/vh),iw=Math.round(vw*k),ih=Math.round(vh*k);
+  svg.setAttribute('viewBox',[vx,vy,vw,vh].join(' '));svg.setAttribute('width',iw);svg.setAttribute('height',ih);svg.style.cssText='';
+  const plan=await img(await svgStringToPngDataURL(new XMLSerializer().serializeToString(svg),iw,ih,false));
+  g.drawImage(plan,(W-iw)/2,385,iw,ih);
+  let rows=specList(l.specRows),y=385+ih+45,fit=Math.floor((H-140-y-54)/52);
+  table(g,['Материал','Количество'],rows.slice(0,fit),y);put(doc,c,first);
+  if(rows.length>fit){const[c2,g2]=page();await frame(g2,name,'Спецификация, продолжение');table(g2,['Материал','Количество'],rows.slice(fit),390);put(doc,c2);}
+  const cut=l.mergeInfo&&l.mergeInfo.cuttingScheme;
+  if(cut&&cut.length){doc.addPage();await drawCuttingImage(doc,cut,l.mergeInfo.refSize,15,210,20);}
+}
+const basePdf=generatePdf;
+generatePdf=async function(view){
+  if(view!=='2d')return basePdf(view);
+  if(!currentLayout||!window.jspdf){alert('PDF ещё не готов.');return;}
+  const doc=new window.jspdf.jsPDF({compress:true,unit:'mm',format:'a4'});
+  if(!total){await roomPage(doc,true);doc.save('CUBICA_'+project[activeRoomIndex].name+'.pdf');return;}
+  const keepIndex=activeRoomIndex;
+  const rooms=project.map(r=>[r.name+' · '+r.L_in+' × '+r.W_in+' мм',area(r).toFixed(2)+' м²']);
+  const all=rooms.concat(),mats=specList(computeTotals());
+  let [c,g]=page(),first=true,y=390;
+  const next=async()=>{put(doc,c,first);first=false;[c,g]=page();await frame(g,'Ваш проект','Продолжение');y=390;};
+  await frame(g,'Ваш проект','Помещений: '+project.length+' · кубическая рейка CUBICA');
+  for(const[head,list]of[[['Помещение','Площадь'],all],[['Материал на весь проект','Количество'],mats]]){
+    let i=0;while(i<list.length){let fit=Math.floor((H-150-y-54)/52);if(fit<3){await next();continue;}y=table(g,head,list.slice(i,i+fit),y)+50;i+=fit;}
+  }
+  put(doc,c,first);
+  exporting=true;
+  try{for(let i=0;i<project.length;i++){load(i);await new Promise(r=>setTimeout(r,150));await roomPage(doc,false);}}
+  finally{load(keepIndex);exporting=false;draw();}
+  doc.save('CUBICA_PROJECT.pdf');
+};
 let saved=null;try{saved=JSON.parse(localStorage.getItem(KEY));}catch(e){}
 project=[];activeRoomIndex=null;ready=true;
-if(saved&&Array.isArray(saved.rooms)&&saved.rooms.length){project=saved.rooms;open(Math.min(saved.active||0,project.length-1));}
-else{const snap=snapshotRoom();snap.name='Помещение 1';project.push(snap);activeRoomIndex=0;persist();draw();}
+if(saved&&Array.isArray(saved.rooms)&&saved.rooms.length){project=saved.rooms;project.forEach(r=>r.id=r.id||uid());open(Math.min(saved.active||0,project.length-1));}
+else{const snap=snapshotRoom();snap.name='Помещение 1';snap.id=uid();project.push(snap);activeRoomIndex=0;persist();draw();}
 })();
 })();
 </script>
